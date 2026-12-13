@@ -1,0 +1,4 @@
+# Tested direct dependency versions, not a full transitive lock.
+mcp==1.30.0
+pydantic==2.13.5
+Pillow==12.3.0

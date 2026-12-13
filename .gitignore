@@ -1,0 +1,20 @@
+# Local environments and credentials
+.venv/
+__pycache__/
+*.py[cod]
+.codex/
+.env
+.env.local
+.env.*.local
+.mcp.json
+.cursor/mcp.json
+mcp_config.json
+# Generated files and working directories
+BlenderWrite-data/
+renders/
+blender-tools-*/
+blender_active_connection.json
+blender_connection_*/
+*.blend[0-9]*
+/Sample/
+/evidence/

@@ -1,0 +1,104 @@
+# BlenderWrite 2.0 + Sight 2.2.1
+
+[GPL-3.0-or-later](LICENSE) · GNU GPL 第 3 版或任何后续版本
+
+适用于 Windows 的两个本地 MCP 服务。Write 用于实时编辑、后台分支与版本管理。Sight 用于当前窗口和后台分支的视觉检查。默认视口截图使用 Blender GPUOffScreen，读取活动区域的视图矩阵和投影矩阵，不需要其他桥接插件。截图为 3D 区域重绘，不包含 Blender 窗口菜单等操作系统界面。
+
+## 准备环境
+
+Windows，Python 3.11 或更高版本，需要 Blender、可用的桌面和 GPU。在源码目录的 PowerShell 里执行以下命令。Blender 不在 PATH 或默认安装位置时，先把环境变量 BW_BLENDER 设为可执行文件的完整路径。
+
+~~~powershell
+python -m pip install -r requirements.txt
+python -B blenderwrite/verify.py
+~~~
+
+默认依赖使用版本范围。要复现原测试环境中的直接依赖，可在干净的虚拟环境中改用 `python -m pip install -r requirements-lock.txt`。此文件不锁定间接依赖。验证通过后，选择下面一种接入方式。
+
+### 支持 mcpServers 的本地客户端
+
+使用 Claude Code、Cursor、Antigravity 等客户端时，如果所用版本支持 `mcpServers` 的 stdio 格式，将下面两个服务合并到客户端现有配置中。无需运行 Codex 安装器。也可以复制 [mcp_config.example.json](mcp_config.example.json) 后编辑。
+
+~~~json
+{
+  "mcpServers": {
+    "blender-sight": {
+      "command": "<PYTHON_EXE>",
+      "args": ["-B", "<TOOLS_ROOT>/blenderwrite/adapter.py", "sight"]
+    },
+    "blender-write": {
+      "command": "<PYTHON_EXE>",
+      "args": ["-B", "<TOOLS_ROOT>/blenderwrite/server.py"]
+    }
+  }
+}
+~~~
+
+- `<PYTHON_EXE>` 替换成已安装依赖的解释器绝对路径。运行 `python -c "import sys; print(sys.executable)"` 查看。
+- `<TOOLS_ROOT>` 替换成同时包含 `sight` 和 `blenderwrite` 的目录绝对路径。可直接使用解压后的源码目录。Windows JSON 路径可用正斜杠，空格不需要额外引号。两个占位符都要手动替换。
+- 在 Blender 的 Scripting 中打开同一目录下的 `blenderwrite/connect.py` 并运行。重启客户端或重载 MCP，核对 `bw_connection` 和 `blender_visual_status` 返回相同 PID。自定义 BW_BLENDER 时，若客户端未继承环境变量，在两个服务配置中分别添加同级字段 `"env": {"BW_BLENDER": "<absolute-path-to-blender.exe>"}`，并替换成真实路径。
+- 断开连接时在上述目录执行 `python -B blenderwrite/adapter.py disconnect`。停用服务时只移除新增的两个条目。
+
+### Codex 项目安装
+
+~~~powershell
+python -B install.py --project ../my-project
+~~~
+
+把 ../my-project 换成已有项目目录。省略 --project 时使用 BW_PROJECT 或当前目录。安装器仅向选定项目复制运行文件并修改项目 .codex/config.toml 的两个 MCP 服务。它会在同一目录备份配置。不要将配置和备份上传到仓库，其中可能包含私人路径和密钥。可用 --python 或 BW_PYTHON 指定服务解释器，默认使用安装器当前解释器。--blender 或 BW_BLENDER 可指定 Blender 可执行文件。否则从 PATH 和 ProgramFiles 查找。自定义路径时先设置 BW_BLENDER 再运行验证。旧版本标准位置的 BlenderWrite-data 在升级时保留。
+
+重开项目会话，在 Blender Scripting 中打开并运行所选项目下的 blender-tools-2.2.1/blenderwrite/connect.py。用 bw_connection 和 blender_visual_status 比对同一个 PID。每个 Blender 进程连接一次。不要同时运行旧连接脚本。安装目录保留两个子目录的相对位置，启动 Sight 使用 blenderwrite/adapter.py sight，启动 Write 使用 blenderwrite/server.py。
+
+测试会在临时目录中启动隐藏的 Blender 原厂场景，使用默认方块及程序生成的物体，不需要下载素材。运行后自动关闭测试进程。
+
+## 断开、信任与回滚
+
+进入配置中使用的工具根目录（Codex 安装后为 blender-tools-2.2.1），运行 python -B blenderwrite/adapter.py disconnect。若需要执行任意实时 Python，先断开再运行 connect_trusted.py。这项权限持续到断开连接或进程退出，包括切换文件之后。默认 connect.py 不允许实时任意脚本。后台编辑仍然运行可信代码，操作系统文件与网络不受保护。请仅在可信环境配合可信客户端使用。
+
+Codex 安装回滚时从源码目录运行 python -B install.py --project ../my-project --rollback。恢复配置，保留程序和历史文件。安装之后若配置另有修改，自动回滚会拒绝覆盖。
+
+## 推荐流程
+
+- bw_begin() 新建空分支，传 source 可从绝对 .blend 路径开始。当前窗口先调用无参数 bw_live_status，再把 token 作为 live_token 传给 bw_begin。保留 session、revision 和 head，每次成功提交后更新 revision。
+- bw_apply 传 session、revision、label 和 blocks。示例为 [{"name":"build","code":"bpy.ops.mesh.primitive_cube_add()"}]。每批最多 100 段，提供 bpy、scene、跨提交 JSON 字典 state 和可选 result。默认禁止原有名称消失，明确重命名时可关闭 protect_deletions。后台代码仅限可信 Python，不可自行保存、打开工程或修改外部文件。外部副作用无法回滚。
+- 提交前可指定 require 名单和 quality。示例为 {"required_objects":["Cube"],"ground_objects":["Cube"],"ground_z":0,"maximum_ground_gap":0.001,"allow_missing_textures":false,"target":"Cube","minimum_visibility":0.95,"size":512}。只启用需要的条件。贴图检查针对未打包 FILE 图像。接地检查按求值网格最低顶点计算，含穿透。可见率使用 Sight 相机画框内的不透明几何 ID，忽略透明度和后期效果。失败保留报告，不推进版本。视检前需设置相机。
+- 后台编辑为本地可写对象分配 _bw_uuid。把已有对象的 ID 存入 state，后续步骤可用 resolve(state["id"]) 定位改名后的对象。新建对象在本批结束时分配 ID。复制导致的重复 ID 会重新分配。返回最多 40 个对象示例。链接库、覆盖对象和实时原件没有强制写入 ID。
+- bw_preview 可指定 128 至 1600 的 size。Sight 的 blender_branch 接收 {"session":"…","revision":"…","tool":"blender_detail","arguments":{"object_name":"Cube","size":768}}。可传原 12 个工具名及对应参数。blender_pick 仍从指定的 ID 快照拾取，务必使用该分支生成的快照。图像检查每次启动一个独立隐藏窗口，需要桌面与 GPU。不要把原有的实时 Sight 工具直接当成分支检查。
+- bw_restore 可切换到保留的检查点。bw_history 查询历史，bw_export 只写新的绝对 .blend 路径。
+
+## 实时同步和受控执行
+
+bw_sync_to_live 首次传 session、revision、无参数 bw_live_status 的 token，另传 objects 或 collections 名单。检查冲突清单后用同样参数加返回的 confirm 再调用。默认 append 以独立集合追加，重名时保留原件，库加载可能带入依赖项。只选子物体时需包含父级。mesh_data 模式仅替换同名静态单用户网格数据，沿用实时对象的变换。不会合并修改器、动画、复杂绑定或整个场景。需要保留这些内容时优先追加完整集合。
+
+用 bw_live_revert(patch_id) 在同一连接撤回。追加撤回会解除包装集合与场景的链接，保留导入数据块。网格替换会为旧网格设置假用户以便恢复。撤回检查覆盖身份、顶点、部分拓扑及变换等，未覆盖全部材质、UV 和依赖关系。手工修改后先复核，换文件或重启后不要依赖实时撤回。重要工程先建快照。
+
+bw_live_exec 需要受信任连接、无参数状态 token 和 code。变量为 bpy、scene、result。默认 protect_deletions=true，使用 Blender 原生 Undo 点并在异常时尝试撤销。删除检查发生在执行之后。原生撤销不能保证恢复任意代码造成的副作用，尤其是文件、切换工程、插件和多次嵌套操作。不要将它当作安全沙箱。超时先检查实际场景，勿直接重发。
+
+bw_live_patch 使用 bw_live_status(names=[...]) 的令牌，changes 的对象集合必须一致。支持 location、rotation_euler（弧度）、scale、color（对象 RGBA）、hide_viewport、hide_render、lens、shift_x、shift_y、clip_start、clip_end、dof.focus_distance、energy、light_color（RGB）、shadow_soft_size、angle、base_color、roughness、metallic。材质限活动材质中单个 Principled 节点且对应输入未连接。共享、动画和只读数据可能被拒绝。
+
+## 四组模板
+
+bw_template 传 session、revision、action、objects 和 options。对象按名称明确指定，修模前可从 blender_audit 报告中选择目标。前三种修改会提交新版本。
+
+| action | options 示例 | 说明 |
+|---|---|---|
+| repair | {"weld":0.00001,"normals":true,"loose":true,"negative_scale":false,"hole_sides":0} | 仅法线默认开启。补洞按边数 3 至 12，可能封住设计开口。仅单用户可编辑网格 |
+| ground | {"support":"Desk","lift":0.0001} | 不传支撑网格时使用 ground_z，默认 0。BVH 从上方按目标顶点投射，适合无父级、无约束的根网格，不保证曲面间绝对无穿透 |
+| reference | {"image":"<absolute-image-path>","width":2,"center":[0,0,1],"view":"front"} | objects 传空列表。front、right、top，中心对齐正交底图 |
+| white_pack | {"size":512,"frames":48,"fps":16} | 显式传网格和曲线名单。冻结当前帧求值几何，独立灰模场景，世界轴正、背、右、顶四张 PNG 和 H.264 MP4。耗时较长时降分辨率或帧数 |
+
+## 资源和清理
+
+一个 Write 服务复用一个后台 Blender，每项任务重新加载输入，空闲约 90 秒或可用物理内存低于约 3 GB 时在任务后释放。低内存预览最长边限制为 480。检查点仍为完整文件。bw_prune 传 session、revision、keep_last（默认 5）、可选 milestones（检查点 ID 数组）、budget_mb（软预算）。首次只给计划，确认后带 confirm 重调才删除旧 scene.blend。保留起点、当前版本、永久标记和最近 N 个。历史元数据与报告留存。确认后使用 new_revision。预算不包含白模包和报告。
+
+服务通过 LOCALAPPDATA 中的文件队列通信，无需 DSH。使用同一 Windows 用户、同一安装目录。单项通信限制 512 KiB。其他 MCP 不经过这条队列，请勿并发改同一窗口。
+
+## 许可证
+
+本项目的 Blender Sight、BlenderWrite、安装器、测试和随附文档统一采用 GNU 通用公共许可证第 3 版，或由你选择自由软件基金会发布的任何后续版本。完整英文条款见 [LICENSE](LICENSE)。第三方依赖保留各自的许可证。
+
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Blender Sight and BlenderWrite, including their installer, tests and documentation, are free software. You may redistribute and modify them under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This project is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the complete terms.

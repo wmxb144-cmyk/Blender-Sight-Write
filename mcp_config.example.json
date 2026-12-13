@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "blender-sight": {
+      "command": "<PYTHON_EXE>",
+      "args": ["-B", "<TOOLS_ROOT>/blenderwrite/adapter.py", "sight"]
+    },
+    "blender-write": {
+      "command": "<PYTHON_EXE>",
+      "args": ["-B", "<TOOLS_ROOT>/blenderwrite/server.py"]
+    }
+  }
+}
