@@ -1,8 +1,70 @@
-# BlenderWrite 2.0 + Sight 2.2.1
+# BlenderWrite 2.0 + Blender Sight 2.2.1
 
-[GPL-3.0-or-later](LICENSE) · GNU GPL 第 3 版或任何后续版本
+[![License: GPL v3+](https://img.shields.io/badge/License-GPLv3%2B-blue.svg)](LICENSE)
+[![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#准备环境)
+[![Blender: 5.3](https://img.shields.io/badge/Blender-5.3-EA7600.svg)](#准备环境)
+[![MCP: 27 Tools](https://img.shields.io/badge/MCP-13%20Sight%20%2B%2014%20Write-2DD4BF.svg)](#核心功能一览)
 
-适用于 Windows 的两个本地 MCP 服务。Write 用于实时编辑、后台分支与版本管理。Sight 用于当前窗口和后台分支的视觉检查。默认视口截图使用 Blender GPUOffScreen，读取活动区域的视图矩阵和投影矩阵，不需要其他桥接插件。截图为 3D 区域重绘，不包含 Blender 窗口菜单等操作系统界面。
+> **让 AI 真正看懂 Blender，并且安全、可控、可回滚地参与建模与审片。**  
+> **Native read/write-separated local MCP servers for Blender 5.3 on Windows — zero network ports, zero third-party bridge add-ons, GPU multi-pass visual inspection, and Git-style branch checkpoints.**
+
+![Architect Desk Lamp built and inspected by BlenderWrite 2.0 + Sight 2.2.1](docs/images/hero_showcase.jpg)
+
+---
+
+## 为什么做这套双 MCP 引擎？
+
+AI 操控 Blender 最常见的两个痛点是**“看不清”**和**“容易改崩”**：
+- 只给一张全图截图，小物件和细节根本看不清，AI 改完不知道哪动了、哪穿模了、哪被挡住了；
+- 直接在当前打开的 `.blend` 里裸跑 `bpy` 代码，一不小心误删物体或改坏拓扑，很难干净回退。
+
+**Blender-Sight-Write** 采用**读写严格分离 + 单通道本机队列**架构：
+- **零端口、零第三方扩展**：只需在 Blender Scripting 中运行一次 `blenderwrite/connect.py`，通过 `LOCALAPPDATA` 下的本机主线程串行队列同时打通 **Sight（13 个只读工具）** 和 **Write（14 个写入工具）**。
+- **支持主流 MCP 客户端**：开箱适配 **Codex、Claude Code、Cursor、Antigravity** 等所有标准 `mcpServers` 客户端。
+
+---
+
+## 核心功能一览
+
+### 1. Blender Sight 2.2.1 — 纯只读视觉检测与质检显微镜（13 Tools）
+
+- **GPU 离屏六通道对齐渲染（`blender_passes`） + 像素级物体反查（`blender_pick`）**：使用与主相机完全一致的投影矩阵，离屏渲染 `solid`、`depth`、`normal`、`id`、`wire`、`ao` 六组通道（不污染 Render Result）；点击画面任意像素坐标，直接反查精确物体名。
+- **修改投影矩阵的局部高清重绘（`blender_detail`）**：不是把全图裁切放大，而是重算投影矩阵直接高清重绘局部；支持对 `Empty` 控制器自动合并子级网格与曲线包围盒。
+- **像素级内外遮挡量化（`blender_visibility`）**：将目标单绘与全景对比，精确算出屏幕可见面积占比，并用颜色区分露出、同组内部遮挡与外部遮挡。
+- **改前 / 改后橙色像素差异对比（`blender_observe`）**：锁定基线取景框，高亮标出每一处像素级变化。
+- **覆盖率透明的模型与物理体检（`blender_audit`）**：检测重合顶点、开放/非流形边、法线翻转、UV 塌缩/拉伸/重叠、缺图与表面穿插，支持 `expected_contacts` 过滤合理接触，报告开头显式列出 `coverage` 与分页，绝不静默跳过大面数物体。
+- **后台分支直检（`blender_branch`）**：无需打扰前台窗口，可直接对 BlenderWrite 的任意后台检查点跑全套 12 项 Sight 视检工具。
+
+![6 Matched GPU Passes and Pixel Pick](docs/images/sight_6passes.jpg)
+
+---
+
+### 2. BlenderWrite 2.0 — 安全版本化写入与高频模板引擎（14 Tools）
+
+- **Git 式隔离分支建模（`bw_begin` / `bw_apply` / `bw_history` / `bw_restore` / `bw_export`）**：所有复杂 `bpy` 脚本都在后台隔离副本中执行，每一步保存不可变检查点，默认开启 `protect_deletions` 防误删、支持 `_bw_uuid` 跨重命名追踪，原工程 0 污染。
+- **提交前自动质量门禁（`quality`）**：可在 `bw_apply` 提交前自动校验接地误差、贴图缺失和 Sight 相机最小可见率，不达标直接拦截、不推进版本。
+- **两步确认热同步与一键撤回（`bw_sync_to_live` / `bw_live_revert`）**：后台验证通过的集合或静态网格可安全同步回当前 Blender 窗口，不满意一键撤回。
+- **19 项高频属性原子微调（`bw_live_patch`）**：带乐观锁令牌，安全微调位移、旋转、缩放、显隐、相机焦距/偏移/裁剪/景深、灯光能量/颜色/软硬以及 Principled 基础材质。
+- **显式授权受控执行（`bw_live_exec`）**：默认 `connect.py` 拒绝实时任意脚本，仅在主动运行 `connect_trusted.py` 后解锁，并自带 Blender 原生 Undo 点与删除保护。
+- **4 组开箱即用高频模板（`bw_template`）**：`repair`（一键修模：焊点/法线/游离/负缩放/补洞）、`ground`（贴地/BVH 贴合支撑面）、`reference`（正交参考底图）、`white_pack`（不毁原材质一键出白灰四视图 + 360° H.264 转台 MP4）。
+- **后台进程池复用与检查点瘦身（`bw_prune`）**：连续写入复用后台 Blender 进程，支持按里程碑与空间预算安全清理旧副本。
+
+![Visibility & Quality Gate Comparison](docs/images/visibility_gate.jpg)
+
+| 橙色像素差异对比（`blender_observe`） | 一键白模四视图 + 360° 转台（`bw_template: white_pack`） |
+| :---: | :---: |
+| ![Orange Pixel Diff](docs/images/observe_diff.jpg) | ![White Pack 4 Views and Turntable](docs/images/whitepack_4views.jpg) |
+
+---
+
+### 27 个 MCP 工具速查
+
+| 服务 | 工具数量 | 工具列表 |
+| :--- | :---: | :--- |
+| **`blender-sight`**（只读视检） | **13** | `blender_visual_status`, `blender_capture_view`, `blender_camera_contact_sheet`, `blender_inspect_object`, `blender_custom_view`, `blender_check`, `blender_observe`, `blender_audit`, `blender_detail`, `blender_passes`, `blender_pick`, `blender_visibility`, `blender_branch` |
+| **`blender-write`**（安全写入） | **14** | `bw_connection`, `bw_live_status`, `bw_live_patch`, `bw_live_revert`, `bw_begin`, `bw_history`, `bw_apply`, `bw_restore`, `bw_preview`, `bw_export`, `bw_sync_to_live`, `bw_live_exec`, `bw_prune`, `bw_template` |
+
+---
 
 ## 准备环境
 
