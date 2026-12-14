@@ -1,6 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Registered inside server.py to share its checkpoint locks.
-@mcp.tool()
+import hashlib
+import json
+from write_api import (BASE, STORE, apply_blocks, checkout, dump, file_at, live_call,
+                       lock, run, session_root, sha, uid)
+
+
+def register(server):
+    for tool in (bw_sync_to_live, bw_live_exec, bw_prune, bw_template):
+        server.add_tool(tool)
+
+
 def bw_sync_to_live(session:str,revision:str,token:str,objects:list[str]|None=None,
                     collections:list[str]|None=None,mode:str="append",confirm:str="")->dict:
     """First call previews conflicts. Repeat with returned confirm hash and no-name live status token.
@@ -22,14 +31,12 @@ def bw_sync_to_live(session:str,revision:str,token:str,objects:list[str]|None=No
         dump(path,dict(phase="done",kind="sync",undo=r,connection=r["connection"]))
         return dict(patch_id=key,objects=list(r["guards"]),collection=r["wrapper"],mode=mode)
 
-@mcp.tool()
 def bw_live_exec(token:str,code:str,protect_deletions:bool=True)->dict:
     """Trusted Python only. Requires local connect_trusted.py opt-in and fresh no-name status token.
     Undo is best-effort. Never use file operations, mode changes or external effects here."""
     compile(code,"<live>","exec")
     return live_call("execute",token=token,code=code,protect=protect_deletions)
 
-@mcp.tool()
 def bw_prune(session:str,revision:str,keep_last:int=5,milestones:list[str]|None=None,
              budget_mb:int|None=None,confirm:str="")->dict:
     """Dry run by default. Pin checkpoint IDs permanently on confirm. Retain root, head, pins and last N.
@@ -65,7 +72,6 @@ def bw_prune(session:str,revision:str,keep_last:int=5,milestones:list[str]|None=
             except OSError:failed.append(str(p))
         return dict(**plan,new_revision=meta["revision"],undeleted=failed)
 
-@mcp.tool()
 def bw_template(session:str,revision:str,action:str,objects:list[str],options:dict|None=None)->dict:
     """repair: weld, normals, loose, negative_scale, hole_sides. ground: support, ground_z, lift.
     reference: image, width, center, view. white_pack: size, frames, fps. See README."""
@@ -80,5 +86,5 @@ def bw_template(session:str,revision:str,action:str,objects:list[str],options:di
             folder.mkdir(parents=True)
             return run(folder,"pack",src,300,names=objects,options=options)
     code="names="+repr(objects)+"\noptions="+repr(options)+"\n"+(BASE/"templates.py").read_text("utf-8-sig")+"\nresult="+action+"()"
-    return bw_apply(session,revision,action,[dict(name=action,code=code)])
+    return apply_blocks(session,revision,action,[dict(name=action,code=code)],isolate=False)
 

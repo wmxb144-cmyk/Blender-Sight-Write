@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run in Blender Scripting. All bpy access stays on Blender's main thread."""
-import ast, bpy, msvcrt, os, runpy, time, traceback, uuid
+import bpy, msvcrt, os, runpy, time, traceback, uuid
 from pathlib import Path
 
 base = Path(__file__).resolve().parent
@@ -10,13 +10,7 @@ put, read = io["put"], io["read"]
 runtime = None
 if (sight/"capture_runtime.py").is_file():
     runtime = runpy.run_path(str(sight/"capture_runtime.py"))
-    # Reuse the installed validators without activating Sight's second polling loop.
-    src = sight/"share/connect_blender.py"
-    tree = ast.parse(src.read_text("utf-8-sig"))
-    tree.body = [n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ("integer","validated_capture")]
-    validators = dict(Path=Path, OUTPUT=runtime["ROOT"]/"renders/codex-visual")
-    exec(compile(tree,str(src),"exec"), validators)
-    validate = validators["validated_capture"]
+    validate = runpy.run_path(str(sight/"validators.py"))["validated_capture"]
 live = compile((write/"live.py").read_text("utf-8-sig"),"<BlenderWrite>","exec")
 ops=runpy.run_path(str(base/"operations.py"))
 trusted=globals().get("TRUSTED",False)
@@ -27,7 +21,7 @@ def dispatch(q):
     channel, op, p = q["channel"], q["op"], q["params"]
     scope = dict(bpy=bpy)
     if channel == "bridge" and op == "status":
-        return dict(version="2.0.0",pid=os.getpid(),session=sid,blender=bpy.app.version_string,
+        return dict(version="2.1.1",pid=os.getpid(),session=sid,blender=bpy.app.version_string,
                     file=bpy.data.filepath,scene=bpy.context.scene.name,frame=bpy.context.scene.frame_current,
                     trusted_live_exec=trusted,queued=sum(1 for _ in folder.glob("*.job")),completed=stats["ok"],failed=stats["failed"])
     if channel=="write" and op in ("sync","unsync","execute"):
@@ -136,13 +130,15 @@ def start():
     try:
         folder.mkdir()
         (folder/"heartbeat").touch()
+        stop.trusted=trusted
+        stop.panel_owner=globals().get("PANEL_OWNER")
         setattr(bpy,slot,stop)
         bpy.app.timers.register(poll,first_interval=.05,persistent=True)
         put(active,dict(session=sid,pid=os.getpid()))
     except Exception:
         stop()
         raise
-    print("BlenderWrite 2.0.0 ready",os.getpid())
+    print("BlenderWrite 2.1.1 ready",os.getpid())
 
 
 start()

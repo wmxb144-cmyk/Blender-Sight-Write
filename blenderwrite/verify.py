@@ -16,25 +16,36 @@ async def check(pid, short):
     async with AsyncExitStack() as stack:
         async def client(*args):
             param=StdioServerParameters(command=sys.executable,args=["-B",*map(str,args)],
-                     env={k:os.environ[k] for k in ("BW_BLENDER","APPDATA","LOCALAPPDATA","SystemRoot","TEMP","TMP","USERPROFILE","ProgramFiles","PATH") if k in os.environ})
+                     env={k:os.environ[k] for k in ("SIGHT_COMPACT","BW_BLENDER","APPDATA","LOCALAPPDATA","SystemRoot","TEMP","TMP","USERPROFILE","ProgramFiles","PATH") if k in os.environ})
             rd,wr=await stack.enter_async_context(stdio_client(param))
             c=await stack.enter_async_context(ClientSession(rd,wr))
-            await c.initialize()
+            result=await c.initialize()
+            if args[-1]=="sight":
+                import re
+                names={tool.name for tool in (await c.list_tools()).tools}
+                instructions=result.instructions or ""
+                mentioned=set(re.findall(r"blender_[a-z_]+",instructions))
+                assert {"blender_observe","blender_branch"} <= mentioned <= names, instructions
+                assert ("Compact mode" in instructions)==short
+                assert ("blender_detail" in instructions)!=short
+                print("PASS instructions",len(names))
             return c
         w=await client(dest/"server.py")
+        os.environ["SIGHT_COMPACT"]="1" if short else "0"
         s=await client(dest/"adapter.py","sight")
-        assert len((await s.list_tools()).tools)==13 and len((await w.list_tools()).tools)==14
-        async def call(c,method,image=False,**kw):
-            r=await c.call_tool(method,kw)
+        assert len((await s.list_tools()).tools)==(6 if short else 13) and len((await w.list_tools()).tools)==14
+        async def call(c,tool_name,image=False,**kw):
+            r=await c.call_tool(tool_name,kw)
             assert not r.isError,str(r.content)[:1300]
             if image:
                 assert any(i.type=="image" and i.data.startswith("iVBOR") for i in r.content)
-                return
+                return json.loads(r.content[0].text)
             return json.loads(r.content[0].text)
         a,b=await asyncio.gather(call(w,"bw_connection"),call(s,"blender_visual_status"))
         assert a["pid"]==pid==b["pid"]
         print("PASS same PID",pid,"session",a["session"],flush=True)
-        view=await s.call_tool("blender_capture_view",dict(view="viewport",max_size=448))
+        params=dict(view="viewport",max_size=448)
+        view=await s.call_tool("blender_observe",dict(method="capture_view",options=params)) if short else await s.call_tool("blender_capture_view",params)
         assert not view.isError,str(view.content)[:1500]
         import base64,struct
         meta=json.loads(view.content[0].text)
@@ -43,6 +54,19 @@ async def check(pid, short):
         assert max(meta['width'],meta['height'])<=448
         if os.getenv("VIEWPORT_SAMPLE"):Path(os.environ["VIEWPORT_SAMPLE"]).write_bytes(png)
         print("PASS native viewport",meta["width"],meta["height"],len(png))
+        for method,kind,params in [
+            ("camera_contact_sheet","camera_frames",{"frames":[1,2],"tile_size":256}),
+            ("inspect_object","object",{"object_name":"Cube","tile_size":256})]:
+            response=await (s.call_tool("blender_observe",dict(method=method,options=params))
+                            if short else s.call_tool("blender_"+method,params))
+            assert not response.isError,str(response.content)[:900]
+            assert any(x.type=="image" for x in response.content)
+            dirs=list((root/"renders"/"codex-visual").glob(kind+"-*/.sight-cache.json"))
+            assert len(dirs)==(2 if short else 1),dirs
+            for marker in dirs:
+                manifest=json.loads(marker.read_bytes())
+                assert "sheet.png" in manifest and len(manifest)==(3 if kind=="camera_frames" else 4)
+            print("PASS managed",kind)
         if short:
             assert not a["trusted_live_exec"]
             t=await call(w,"bw_live_status")
@@ -53,7 +77,12 @@ async def check(pid, short):
             assert (await w.call_tool("bw_connection",{})).isError
             print("PASS disconnect")
             return
+        await call(s,"blender_observe",image=True,method="capture_view",options={"view":"viewport","max_size":320})
+        print("PASS unified observe")
         q=await call(w,"bw_live_status",names=["Cube"])
+        bad=await w.call_tool("bw_live_patch",dict(token=q["token"],changes={"Cube":{"lens":50}}))
+        assert bad.isError and "Unsupported property for Cube: lens" in bad.content[0].text, bad
+        print("PASS field validation")
         changes={"Cube":{"location":[1,0,0]}}
         p=await call(w,"bw_live_patch",token=q["token"],changes=changes)
         assert p["after"]["objects"]["Cube"]["values"]["location"]==[1,0,0]
@@ -94,7 +123,7 @@ async def check(pid, short):
         assert ground["head"] in plan["remove"] and repair["head"] not in plan["remove"]
         edit["revision"]=(await call(w,"bw_prune",confirm=plan["confirm"],**prune))["new_revision"]
         print("PASS pruning")
-        assert b["sight_version"]=="2.2.1"
+        assert b["sight_version"]=="2.3.1"
         spec=dict(session=sid,revision=edit["revision"],collections=["Collection"],mode="append",token=t["token"])
         plan=await call(w,"bw_sync_to_live",**spec)
         sync=await call(w,"bw_sync_to_live",**spec,confirm=plan["confirm"])
@@ -116,9 +145,20 @@ async def check(pid, short):
         assert (await w.call_tool("bw_live_exec",dict(token=t["token"],code="bpy.data.objects.remove(scene.objects['Cube'],do_unlink=True)"))).isError
         await call(w,"bw_live_status",names=["Cube"])
         print("PASS live execute and deletion undo")
+        prior=None
         for name,params in [("capture_view",{"view":"viewport","max_size":320}),("audit",{"objects":["Cube"]}),("detail",{"object_name":"Cube","size":320}),("visibility",{"target":"Cube","size":320})]:
-            await call(s,"blender_branch",image=name!="audit",session=sid,revision=edit["revision"],tool="blender_"+name,arguments=params)
-            print("PASS branch",name,flush=True)
+            started=time.monotonic()
+            tag=await call(s,"blender_branch",image=name!="audit",session=sid,revision=edit["revision"],tool="blender_"+name,arguments=params)
+            assert tag["reused"] == bool(prior) and (not prior or prior==tag["worker_pid"])
+            prior=tag["worker_pid"]
+            print("PASS branch",name,prior,round(time.monotonic()-started,2),flush=True)
+        clean=await call(w,"bw_apply",session=sid,revision=edit["revision"],label="dirty",blocks=[dict(name="state",code="import sys,builtins; sys.path.append('bw_dirty'); builtins.bw_dirty=True")])
+        test=await call(w,"bw_apply",session=sid,revision=clean["revision"],label="clean",blocks=[dict(name="clean",code="import sys,builtins; assert 'bw_dirty' not in sys.path and not hasattr(builtins,'bw_dirty')")])
+        assert test["worker_pid"]!=clean["worker_pid"]
+        edit["revision"]=test["revision"]
+        other=await call(s,"blender_branch",session=sid,revision=edit["revision"],tool="blender_visual_status")
+        assert other["worker_pid"]!=prior and not other["reused"]
+        print("PASS script isolation and checkpoint switch")
         await call(w,"bw_preview",image=True,session=sid,revision=edit["revision"])
         await call(w,"bw_export",session=sid,revision=edit["revision"],destination=str(root/"copy.blend"))
         await call(w,"bw_restore",session=sid,revision=edit["revision"],checkpoint=start["head"])
@@ -138,6 +178,13 @@ with tempfile.TemporaryDirectory() as tmp:
     fixture.write_text("""import bpy,runpy
 from pathlib import Path
 root=Path(__file__).resolve().parent
+import sys
+sys.path.insert(0,str(root/"blenderwrite"))
+import blenderwrite_panel as panel
+panel.register()
+assert hasattr(bpy.types,"BW_PT_link")
+panel.unregister()
+print("PASS panel registration")
 assert not any("dsh" in k.module.lower() for k in bpy.context.preferences.addons)
 mat=bpy.data.materials.new("Verification")
 mat.use_nodes=True
@@ -172,4 +219,4 @@ bpy.app.timers.register(finish)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-    print("PASS BlenderWrite 2.0 without DSH")
+    print("PASS BlenderWrite 2.1 without DSH")

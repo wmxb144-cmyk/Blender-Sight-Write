@@ -1,4 +1,4 @@
-# BlenderWrite 2.0 + Blender Sight 2.2.1
+# BlenderWrite 2.1.1 + Blender Sight 2.3.1
 
 [![License: GPL v3+](https://img.shields.io/badge/License-GPLv3%2B-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#准备环境)
@@ -6,9 +6,9 @@
 [![MCP: 27 Tools](https://img.shields.io/badge/MCP-13%20Sight%20%2B%2014%20Write-2DD4BF.svg)](#核心功能一览)
 
 > **让 AI 真正看懂 Blender，并且安全、可控、可回滚地参与建模与审片。**  
-> **Native read/write-separated local MCP servers for Blender 5.3 on Windows — zero network ports, zero third-party bridge add-ons, GPU multi-pass visual inspection, and Git-style branch checkpoints.**
+> **Native read/write-separated local MCP servers for Blender 5.3 on Windows — zero network ports, optional N-panel sidebar, compact Sight mode, GPU multi-pass visual inspection, and Git-style branch checkpoints.**
 
-![Architect Desk Lamp built and inspected by BlenderWrite 2.0 + Sight 2.2.1](docs/images/hero_showcase.jpg)
+![Architect Desk Lamp built and inspected by BlenderWrite + Sight](docs/images/hero_showcase.jpg)
 
 ---
 
@@ -26,7 +26,7 @@ AI 操控 Blender 最常见的两个痛点是**“看不清”**和**“容易�
 
 ## 核心功能一览
 
-### 1. Blender Sight 2.2.1 — 纯只读视觉检测与质检显微镜（13 Tools）
+### 1. Blender Sight 2.3.1 — 纯只读视觉检测与质检显微镜（13 Tools / 精简模式 6 入口）
 
 - **GPU 离屏六通道对齐渲染（`blender_passes`） + 像素级物体反查（`blender_pick`）**：使用与主相机完全一致的投影矩阵，离屏渲染 `solid`、`depth`、`normal`、`id`、`wire`、`ao` 六组通道（不污染 Render Result）；点击画面任意像素坐标，直接反查精确物体名。
 - **修改投影矩阵的局部高清重绘（`blender_detail`）**：不是把全图裁切放大，而是重算投影矩阵直接高清重绘局部；支持对 `Empty` 控制器自动合并子级网格与曲线包围盒。
@@ -39,7 +39,7 @@ AI 操控 Blender 最常见的两个痛点是**“看不清”**和**“容易�
 
 ---
 
-### 2. BlenderWrite 2.0 — 安全版本化写入与高频模板引擎（14 Tools）
+### 2. BlenderWrite 2.1.1 — 安全版本化写入与高频模板引擎（14 Tools）
 
 - **Git 式隔离分支建模（`bw_begin` / `bw_apply` / `bw_history` / `bw_restore` / `bw_export`）**：所有复杂 `bpy` 脚本都在后台隔离副本中执行，每一步保存不可变检查点，默认开启 `protect_deletions` 防误删、支持 `_bw_uuid` 跨重命名追踪，原工程 0 污染。
 - **提交前自动质量门禁（`quality`）**：可在 `bw_apply` 提交前自动校验接地误差、贴图缺失和 Sight 相机最小可见率，不达标直接拦截、不推进版本。
@@ -63,6 +63,18 @@ AI 操控 Blender 最常见的两个痛点是**“看不清”**和**“容易�
 | :--- | :---: | :--- |
 | **`blender-sight`**（只读视检） | **13** | `blender_visual_status`, `blender_capture_view`, `blender_camera_contact_sheet`, `blender_inspect_object`, `blender_custom_view`, `blender_check`, `blender_observe`, `blender_audit`, `blender_detail`, `blender_passes`, `blender_pick`, `blender_visibility`, `blender_branch` |
 | **`blender-write`**（安全写入） | **14** | `bw_connection`, `bw_live_status`, `bw_live_patch`, `bw_live_revert`, `bw_begin`, `bw_history`, `bw_apply`, `bw_restore`, `bw_preview`, `bw_export`, `bw_sync_to_live`, `bw_live_exec`, `bw_prune`, `bw_template` |
+
+---
+
+## 2.3.1 / 2.1.1 新增特性与使用要点
+
+- **可选 Blender N 面板侧栏（`blenderwrite/blenderwrite_panel.py`）**：在 Blender 偏好设置中从磁盘安装单文件 `blenderwrite/blenderwrite_panel.py`，启用后将目录指向包含 `runtime.py` 的 `blenderwrite` 绝对路径（若文件选择器自动填入 `//` 开头路径，请取消勾选 Relative Path 后重选或粘贴绝对路径）。在 3D 视图按 `N` 打开 **Sight & Write** 面板即可一键连接/断开，并可按选项开启下次启动自动连接普通模式（默认不自动连接；受信任模式仍需断开后另行确认）。原有直接运行 `connect.py` 的流程完整保留。
+- **Sight 精简模式（`SIGHT_COMPACT=1`）**：为 Sight 服务设置环境变量 `SIGHT_COMPACT=1` 并重启后，工具列表收敛为 **6 个核心入口**（状态、观察、结构检查、审计、可见率、后台分支），其余 7 项（`capture_view`、`camera_contact_sheet`、`inspect_object`、`custom_view`、`detail`、`passes`、`pick`）仍可通过 `blender_observe` 的 `method` 与 `options` 调用（如 `{"method":"detail","options":{"object_name":"Cube","size":640}}`），显著节省上下文 token。Write 工具列表不变。
+- **隐藏视检窗口复用**：每个 MCP 服务最多复用一个隐藏视检窗口，同一路径与文件指纹匹配时直接复用，空闲约 60 秒、低内存、进程退出或任务报错时自动释放；连续调用 `blender_branch` 检查同一版本可复用 Sight 窗口（回包带 `worker_pid` 与 `reused`）。
+- **安全缓存清理与临时会话维护**：
+  - Write 服务启动时自动检查本版生成的 `gate`、`review`、`visibility`、`camera_frames`、`object` 缓存，默认 14 天后仅清理带完整清单、无额外文件且哈希未变的目录（`BW_CACHE_DAYS=0` 可关闭；历史未标记缓存、白模包和导出文件不会被删除）。
+  - `bw_begin` 默认永久会话，仅显式传 `temporary_days`（1–365）时会在超期未更新后自动裁剪中间版本（保留起点、当前版本、最近一个版本及已固定里程碑）。
+  - 支持独立维护命令：`python -B blenderwrite/maintenance.py`（仅预览，加 `--apply` 执行）与 `python -B blenderwrite/test_maintenance.py` 验证保留策略。
 
 ---
 

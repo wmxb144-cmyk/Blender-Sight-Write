@@ -17,16 +17,72 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from capture_runtime import analysis_code, ROOT, STATUS_CODE, capture_code
+import inspect
+import typing
+from pydantic import TypeAdapter
+from contextvars import ContextVar
+if __package__:
+    from .capture_runtime import analysis_code, ROOT, STATUS_CODE, capture_code
+else:
+    from capture_runtime import analysis_code, ROOT, STATUS_CODE, capture_code
+
+route = ContextVar("sight_route", default=None)
+live_route = None
+
+def configure_transport(transport, cache_callback=None):
+    global live_route, record_cache
+    record_cache=cache_callback
+    live_route = transport
+
 
 COMPOSE_SCRIPT = Path(__file__).with_name("compose_sheet.py")
 REQUEST_LOCK = threading.Lock()
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
-server = FastMCP(
-    "codex_blender_inspect",
-    instructions="Codex Blender Sight 2.1. Verify file and camera first. Use blender_observe(view=camera,focus=object name) before and after edits to compare. Read blender_audit coverage first. Use blender_visibility for pixel area, blender_passes and blender_pick for visible surfaces, blender_check then contact sheets for animation. Render/material opt-in replaces Render Result. Never saves the blend.",
+compact = os.getenv("SIGHT_COMPACT") == "1"
+common = (
+    "Sight 2.3.1. Verify the active file and camera with blender_visual_status. "
+    "Start live inspection with blender_observe. Use blender_audit for geometry, "
+    "blender_visibility for visible area and blender_check for animation. "
+    "Material/render passes replace Render Result. Never saves the blend. "
 )
+if compact:
+    guidance = (
+        "Compact mode. For camera detail call blender_observe(view='camera', focus='Cube'). "
+        "For other live views use blender_observe(method='inspect_object', "
+        "options={'object_name':'Cube'}). Pass all method arguments inside options. "
+        "For passes or picking use method='passes' or method='pick'. "
+        "These methods are not standalone live tools. "
+    )
+else:
+    guidance = (
+        "Use blender_detail for a close-up, blender_passes and blender_pick for visible "
+        "surfaces, and blender_camera_contact_sheet to compare frames. "
+    )
+checkpoint_guidance = (
+    "For Write checkpoints use blender_branch(session, revision, tool, arguments) "
+    "with the original full tool name, including tools hidden from the live list."
+) if __package__ else ""
+
+server = FastMCP("codex_blender_inspect", instructions=common + guidance + checkpoint_guidance)
+record_cache = None
+methods = {}
+
+
+def optional_tool(**kwargs):
+    def register(fn):
+        methods[fn.__name__] = fn
+        if not compact:
+            server.tool(**kwargs)(fn)
+        return fn
+    return register
+
+
+def invoke(fn, arguments):
+    bound = inspect.signature(fn).bind(**(arguments or {}))
+    hints = typing.get_type_hints(fn, include_extras=True)
+    kwargs = {k: TypeAdapter(hints[k]).validate_python(v) for k,v in bound.arguments.items()}
+    return fn(**kwargs)
 
 
 def read_json(path: Path) -> dict:
@@ -34,6 +90,12 @@ def read_json(path: Path) -> dict:
 
 
 def request_blender(code: str, operation: str | None = None, settings: dict | None = None) -> dict:
+    transport = route.get() or live_route
+    if transport is not None:
+        result = transport("sight", operation, settings)
+        if operation == "status":
+            result["transport"] = "branch" if route.get() else "live"
+        return result
     try:
         locator = read_json(ROOT / "blender_active_connection.json")
     except FileNotFoundError:
@@ -98,7 +160,7 @@ def request_blender(code: str, operation: str | None = None, settings: dict | No
 @server.tool(annotations=READ_ONLY)
 def blender_visual_status() -> dict:
     """Verify a round trip to live Blender and report its active file, scene, frame range, and camera."""
-    return dict(request_blender(STATUS_CODE, operation="status"),sight_version="2.1.0")
+    return dict(request_blender(STATUS_CODE, operation="status"),sight_version="2.3.1")
 
 
 def request_capture(settings: dict) -> dict:
@@ -118,7 +180,7 @@ def image_response(output: Path, result: dict, max_size: int):
     return [json.dumps(result, ensure_ascii=False), Image(data=data, format="png")]
 
 
-@server.tool(annotations=READ_ONLY, structured_output=False)
+@optional_tool(annotations=READ_ONLY, structured_output=False)
 def blender_capture_view(
     view: Literal["viewport", "camera"] = "viewport",
     max_size: Annotated[int, Field(ge=256, le=1600)] = 1024,
@@ -146,10 +208,13 @@ def capture_sheet(kind: str, tile_count: int, columns: int, **settings):
     if composed.returncode:
         raise RuntimeError(f"Could not compose contact sheet: {composed.stderr.strip()}")
     result.update(json.loads(composed.stdout))
-    return image_response(output, result, 2800)
+    response = image_response(output, result, 2800)
+    if record_cache:
+        record_cache(directory)
+    return response
 
 
-@server.tool(annotations=READ_ONLY, structured_output=False)
+@optional_tool(annotations=READ_ONLY, structured_output=False)
 def blender_camera_contact_sheet(
     frames: Annotated[list[Annotated[int, Field(ge=-1048574, le=1048574)]], Field(min_length=1, max_length=12)] | None = None,
     tile_size: Annotated[int, Field(ge=256, le=640)] = 448,
@@ -164,7 +229,7 @@ def blender_camera_contact_sheet(
                          frames=frames, tile_size=tile_size)
 
 
-@server.tool(annotations=READ_ONLY, structured_output=False)
+@optional_tool(annotations=READ_ONLY, structured_output=False)
 def blender_inspect_object(
     object_name: Annotated[str, Field(min_length=1, max_length=256)],
     include_children: bool = False,
@@ -180,7 +245,7 @@ def blender_inspect_object(
                          wireframe=wireframe, tile_size=tile_size)
 
 
-@server.tool(annotations=READ_ONLY, structured_output=False)
+@optional_tool(annotations=READ_ONLY, structured_output=False)
 def blender_custom_view(eye: tuple[float,float,float], target: tuple[float,float,float],
                         lens: Annotated[float,Field(ge=1,le=1000)] = 50,
                         max_size: Annotated[int,Field(ge=256,le=1600)] = 1024):
@@ -241,10 +306,20 @@ _last_seen = {}
 
 @server.tool(annotations=READ_ONLY, structured_output=False)
 def blender_observe(view: Literal["camera","viewport"] | None=None,
-                    see: Literal["auto","always","never"]="auto", focus: str | None=None):
+                    see: Literal["auto","always","never"]="auto", focus: str | None=None, method: str | None=None, options: dict | None=None):
     """Auto attaches an image at first observation or change. Give the same focus mesh before and after edits to compare a fixed camera detail.
+    Optional method: capture_view, detail, passes, pick, inspect_object, custom_view or camera_contact_sheet.
+    Pass original tool arguments in options. Leave method unset for automatic observation.
     Force always for texture file contents or unsupported shader parameters. see=never records a baseline without an image.
     """
+    if method is not None:
+        if focus is not None or view is not None or see!="auto":
+            raise ValueError("With method, put all parameters in options")
+        fn=methods.get("blender_"+method)
+        if not fn:raise ValueError("Unknown observation method")
+        result=invoke(fn,options)
+        return result if isinstance(result,list) else [json.dumps(result,ensure_ascii=False)]
+    if options is not None:raise ValueError("options requires method")
     view = view or ("camera" if focus else "viewport")
     if focus and view!="camera":
         raise ValueError("focus requires view=camera")
@@ -370,10 +445,11 @@ def inspect_passes(channels,size,camera=None,object_name=None,box=None,baseline=
     meta.update(snapshot=token,files=files,original_size=tile,**details)
     if prior:
         meta["delta"]=str(directory/"delta.png")
+    if record_cache:record_cache(directory)
     return image_response(out,meta,3250)
 
 
-@server.tool(annotations=READ_ONLY,structured_output=False)
+@optional_tool(annotations=READ_ONLY,structured_output=False)
 def blender_detail(object_name: str | None=None, box: Box | None=None, camera: str | None=None,
                    baseline: str | None=None, size: Annotated[int,Field(ge=256,le=2048)]=1280,
                    threshold: Annotated[int,Field(ge=0,le=255)]=10):
@@ -386,7 +462,7 @@ def blender_detail(object_name: str | None=None, box: Box | None=None, camera: s
     return inspect_passes(["context","solid"],size,camera,object_name,box,baseline,threshold)
 
 
-@server.tool(annotations=READ_ONLY,structured_output=False)
+@optional_tool(annotations=READ_ONLY,structured_output=False)
 def blender_passes(channels: list[Channel] | None=None, camera: str | None=None,
                    box: Box | None=None, size: Annotated[int,Field(ge=256,le=2048)]=720):
     """Matched camera passes for visible filled meshes. ID maps to names using blender_pick.
@@ -406,7 +482,7 @@ def blender_passes(channels: list[Channel] | None=None, camera: str | None=None,
     return inspect_passes(channels,size,camera,box=box)
 
 
-@server.tool(annotations=READ_ONLY)
+@optional_tool(annotations=READ_ONLY)
 def blender_pick(snapshot: str, x: Annotated[float,Field(ge=0,le=1)],
                  y: Annotated[float,Field(ge=0,le=1)]) -> dict:
     """Look up an ID image at normalized top-left coordinates within a pass tile, excluding captions."""
@@ -434,6 +510,7 @@ def blender_visibility(target: str, group: list[str] | None=None,
     output=directory/"sheet.png"
     info.update(review_post(files=files,output=str(output),size=info["tile"]))
     info["files"]=files
+    if record_cache:record_cache(directory)
     return image_response(output,info,3100)
 
 

@@ -7,7 +7,7 @@ BASE = Path(__file__).resolve().parent
 PROJECT = BASE.parent
 SIGHT = PROJECT / "sight"
 WRITE = BASE
-STORE = (PROJECT.parent if PROJECT.name == "blender-tools-2.2.1" else PROJECT) / "BlenderWrite-data"
+STORE = (PROJECT.parent if PROJECT.name == "blender-tools-2.3.1" else PROJECT) / "BlenderWrite-data"
 key = hashlib.sha256(str(BASE).casefold().encode()).hexdigest()[:20]
 HOME = Path(os.environ["LOCALAPPDATA"]) / "BlenderWrite" / key
 ACTIVE = HOME / "active.json"

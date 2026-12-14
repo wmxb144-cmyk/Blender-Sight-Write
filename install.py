@@ -10,10 +10,10 @@ import tempfile
 import tomllib
 
 BASE = Path(__file__).resolve().parent
-VERSION = "blender-tools-2.2.1"
+VERSION = "blender-tools-2.3.1"
 FILES = {
-    "blenderwrite": "adapter connect connect_trusted daemon extras live offline operations pack paths pool review runtime server templates transport verify worker",
-    "sight": "audit capture_runtime capture check compose_sheet fingerprint object_preview passes review_sheet scope server share/connect_blender",
+    "blenderwrite": "test_maintenance maintenance blenderwrite_panel write_api adapter connect connect_trusted daemon extras live offline operations pack paths pool review runtime server templates transport verify worker",
+    "sight": "__init__ validators audit capture_runtime capture check compose_sheet fingerprint object_preview passes review_sheet scope server share/connect_blender",
 }
 
 

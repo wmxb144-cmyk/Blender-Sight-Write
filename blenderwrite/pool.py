@@ -28,7 +28,7 @@ def stop():
 
 atexit.register(stop)
 
-def submit(binary,folder,timeout):
+def submit(binary,folder,timeout,*,isolate=False):
     global proc,home
     with mutex:
         if proc is None or proc.poll() is not None or (home/'closing').exists():
@@ -60,4 +60,4 @@ def submit(binary,folder,timeout):
             raise
         finally:
             (folder/'blender.log').write_text(f"Background PID {pid}\n")
-            if free_mb()<3000:stop()
+            if isolate or free_mb()<3000:stop()
